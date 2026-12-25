@@ -51,9 +51,13 @@ class UiState(private val c: Context) {
     var presetsOpen by mutableStateOf(false)
     var presets by mutableStateOf(listOf<Preset>())
         private set
+    var activePresetId by mutableStateOf("")
+        private set
     @set:JvmName("assignBtnVideo") var btnVideo by mutableStateOf(true)
         private set
     @set:JvmName("assignBtnRepo") var btnRepo by mutableStateOf(true)
+        private set
+    @set:JvmName("assignBtnFallback") var btnFallback by mutableStateOf(true)
         private set
     var savedAt by mutableLongStateOf(0L)
         private set
@@ -104,8 +108,24 @@ class UiState(private val c: Context) {
 
     var permTick by mutableIntStateOf(0)
 
+    private val saveHandler = Handler(Looper.getMainLooper())
+    private val flushTask = Runnable { flushStatic() }
+
     init {
         reload()
+    }
+
+    private fun flag(k: String, d: Boolean) = Store.get(c, k, if (d) "1" else "0") == "1"
+
+    private fun put(k: String, v: Boolean) = Store.put(c, k, if (v) "1" else "0")
+
+    fun reload() {
+        saveHandler.removeCallbacks(flushTask)
+        accounts = Store.accounts(c)
+        activeId = Store.active(c)?.id.orEmpty()
+        running = Presence.running(c)
+        paused = Presence.paused(c)
+        mode = Presence.mode(c)
         sType = Store.get(c, "s_type", "0").toIntOrNull() ?: 0
         sName = Store.get(c, "s_name", "")
         sDetails = Store.get(c, "s_details", "")
@@ -123,18 +143,7 @@ class UiState(private val c: Context) {
         sB2U = Store.get(c, "s_b2u", "")
         sSmallText = Store.get(c, "s_small_text", "")
         presets = Presets.all(c)
-    }
-
-    private fun flag(k: String, d: Boolean) = Store.get(c, k, if (d) "1" else "0") == "1"
-
-    private fun put(k: String, v: Boolean) = Store.put(c, k, if (v) "1" else "0")
-
-    fun reload() {
-        accounts = Store.accounts(c)
-        activeId = Store.active(c)?.id.orEmpty()
-        running = Presence.running(c)
-        paused = Presence.paused(c)
-        mode = Presence.mode(c)
+        activePresetId = Presets.activeId(c)
         autoApps = flag("auto_apps", true)
         allApps = flag("all_apps", false)
         images = flag("show_art", false)
@@ -153,6 +162,7 @@ class UiState(private val c: Context) {
         onboarded = flag("onboarded", false)
         btnVideo = flag("btn_video", true)
         btnRepo = flag("btn_repo", true)
+        btnFallback = flag("btn_fallback", true)
         devMode = flag("dev_mode", false)
         fallbackStatic = flag("static_fallback", false)
         tickOn = TickRate.onSec(c)
@@ -215,15 +225,14 @@ class UiState(private val c: Context) {
         "s_small_text" to sSmallText.trim(),
     )
 
-    private val saveHandler = Handler(Looper.getMainLooper())
-    private val flushTask = Runnable { flushStatic() }
-
     fun saveStatic() {
         saveHandler.removeCallbacks(flushTask)
         saveHandler.postDelayed(flushTask, SAVE_DELAY_MS)
     }
 
-    fun flushStatic() {
+    fun flushStatic() = flushStatic(clearActivePreset = true)
+
+    private fun flushStatic(clearActivePreset: Boolean) {
         saveHandler.removeCallbacks(flushTask)
         var changed = false
         staticValues().forEach { (k, v) ->
@@ -233,6 +242,10 @@ class UiState(private val c: Context) {
             }
         }
         if (!changed) return
+        if (clearActivePreset && activePresetId.isNotEmpty()) {
+            activePresetId = ""
+            Presets.setActiveId(c, "")
+        }
         markSaved()
         PresenceService.kick()
     }
@@ -242,6 +255,8 @@ class UiState(private val c: Context) {
         sDetails = ""
         sState = ""
         sLargeText = ""
+        activePresetId = ""
+        Presets.setActiveId(c, "")
         flushStatic()
     }
 
@@ -312,6 +327,8 @@ class UiState(private val c: Context) {
         sDur = 60
         sLarge = ""
         sSmall = ""
+        activePresetId = ""
+        Presets.setActiveId(c, "")
         flushStatic()
         StaticFiles.prune(c, oldLarge)
         StaticFiles.prune(c, oldSmall)
@@ -327,6 +344,7 @@ class UiState(private val c: Context) {
         val name = label.trim().ifEmpty { sName.trim().ifEmpty { "Preset" } }
         presets = presets + currentPreset(System.currentTimeMillis().toString(), name)
         Presets.save(c, presets)
+        Toggle.refresh(c)
     }
 
     fun renamePreset(p: Preset, label: String) {
@@ -348,6 +366,7 @@ class UiState(private val c: Context) {
         val copy = p.copy(id = System.currentTimeMillis().toString(), label = "${p.label} copy")
         presets = presets.toMutableList().apply { add(i + 1, copy) }
         Presets.save(c, presets)
+        Toggle.refresh(c)
     }
 
     fun movePreset(p: Preset, by: Int) {
@@ -359,16 +378,17 @@ class UiState(private val c: Context) {
         list.add(j, p)
         presets = list
         Presets.save(c, presets)
+        Toggle.refresh(c)
     }
 
     private fun replacePreset(id: String, f: (Preset) -> Preset) {
         presets = presets.map { if (it.id == id) f(it) else it }
         Presets.save(c, presets)
+        Toggle.refresh(c)
     }
 
     fun applyPreset(p: Preset) {
-        val oldLarge = sLarge
-        val oldSmall = sSmall
+        saveHandler.removeCallbacks(flushTask)
         sType = p.type
         sName = p.name
         sDetails = p.details
@@ -386,16 +406,21 @@ class UiState(private val c: Context) {
         val now = System.currentTimeMillis()
         if (p.timerMode == "up") sStarted = now
         if (p.timerMode == "down") sEnd = now + p.durMin * 60_000L
-        flushStatic()
-        if (oldLarge != p.large) StaticFiles.prune(c, oldLarge)
-        if (oldSmall != p.small) StaticFiles.prune(c, oldSmall)
+        activePresetId = p.id
+        Presets.apply(c, p, switchToStatic = false)
+        markSaved()
     }
 
     fun deletePreset(p: Preset) {
         presets = presets.filter { it.id != p.id }
         Presets.save(c, presets)
+        if (activePresetId == p.id) {
+            activePresetId = ""
+            Presets.setActiveId(c, "")
+        }
         StaticFiles.prune(c, p.large)
         StaticFiles.prune(c, p.small)
+        Toggle.refresh(c)
     }
 
     fun staticPreview(): Info? {
@@ -447,6 +472,7 @@ class UiState(private val c: Context) {
 
     fun setBtnVideo(v: Boolean) { btnVideo = v; put("btn_video", v); PresenceService.kick() }
     fun setBtnRepo(v: Boolean) { btnRepo = v; put("btn_repo", v); PresenceService.kick() }
+    fun setBtnFallback(v: Boolean) { btnFallback = v; put("btn_fallback", v); PresenceService.kick() }
 
     fun setAutoApps(v: Boolean) { autoApps = v; put("auto_apps", v); PresenceService.kick() }
     fun setAllApps(v: Boolean) { allApps = v; put("all_apps", v); PresenceService.kick() }

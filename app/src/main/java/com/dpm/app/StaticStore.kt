@@ -44,6 +44,61 @@ fun Preset.toInfo(now: Long = System.currentTimeMillis()): Info {
 }
 
 object Presets {
+    const val ACTIVE_KEY = "active_preset_id"
+
+    fun activeId(c: Context): String = Shared.get(c, ACTIVE_KEY, "")
+
+    fun setActiveId(c: Context, id: String) = Shared.put(c, ACTIVE_KEY, id)
+
+    fun active(c: Context): Preset? {
+        val id = activeId(c)
+        return if (id.isEmpty()) null else all(c).firstOrNull { it.id == id }
+    }
+
+    fun apply(c: Context, p: Preset, switchToStatic: Boolean = true) {
+        val oldLarge = Store.get(c, "s_large", "")
+        val oldSmall = Store.get(c, "s_small", "")
+        val now = System.currentTimeMillis()
+        Store.put(c, "s_type", p.type.toString())
+        Store.put(c, "s_name", p.name)
+        Store.put(c, "s_details", p.details)
+        Store.put(c, "s_state", p.state)
+        Store.put(c, "s_dur", p.durMin.toString())
+        Store.put(c, "s_large", p.large)
+        Store.put(c, "s_small", p.small)
+        Store.put(c, "s_large_text", p.largeText)
+        Store.put(c, "s_small_text", p.smallText.trim())
+        Store.put(c, "s_b1l", p.b1l.trim())
+        Store.put(c, "s_b1u", p.b1u.trim())
+        Store.put(c, "s_b2l", p.b2l.trim())
+        Store.put(c, "s_b2u", p.b2u.trim())
+        Store.put(c, "s_tmode", p.timerMode)
+        if (p.timerMode == "up") Store.put(c, "s_started", now.toString())
+        if (p.timerMode == "down") Store.put(c, "s_end", (now + p.durMin * 60_000L).toString())
+        if (switchToStatic) Presence.setMode(c, "static")
+        setActiveId(c, p.id)
+        if (oldLarge != p.large) StaticFiles.prune(c, oldLarge)
+        if (oldSmall != p.small) StaticFiles.prune(c, oldSmall)
+        PresenceService.kick()
+        Bus.bump()
+        Toggle.refresh(c)
+    }
+
+    fun cycle(c: Context, delta: Int): Preset? {
+        val list = all(c)
+        if (list.isEmpty()) return null
+        val id = activeId(c)
+        val idx = list.indexOfFirst { it.id == id }
+        val nextIdx = if (idx < 0) {
+            if (delta >= 0) 0 else list.lastIndex
+        } else {
+            ((idx + delta) % list.size + list.size) % list.size
+        }
+        val next = list[nextIdx]
+        apply(c, next, switchToStatic = true)
+        return next
+    }
+
     fun all(c: Context): List<Preset> = try {
         val a = JSONArray(Store.get(c, "s_presets", "[]"))
         (0 until a.length()).map {

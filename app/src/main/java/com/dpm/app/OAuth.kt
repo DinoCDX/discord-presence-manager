@@ -99,8 +99,8 @@ object DiscordOAuth {
             val id = me.getString("id")
             val name = if (!me.isNull("global_name")) me.getString("global_name") else me.optString("username")
 
-            Store.addAccount(c, access, name, id)
             Store.put(c, refreshKey(id), refresh)
+            Store.addAccount(c, access, name, id)
             Store.put(c, "oauth_client_id", clientId(c))
             Outcome(name, null)
         } catch (e: Exception) {

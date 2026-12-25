@@ -141,12 +141,6 @@ class MainActivity : ComponentActivity() {
         val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
         val haptic = LocalHapticFeedback.current
 
-        var conn by remember { mutableStateOf(GatewayClient.state) }
-        DisposableEffect(Unit) {
-            GatewayClient.onState = { conn = it }
-            onDispose { GatewayClient.onState = null }
-        }
-
         val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<IntOffset>()
         val effects = MaterialTheme.motionScheme.defaultEffectsSpec<Float>()
 
@@ -261,7 +255,7 @@ class MainActivity : ComponentActivity() {
 
     private fun switchTo(a: Account) {
         Store.setActive(this, a.id)
-        GatewayClient.connect(a.token)
+        Procs.reconnect(this)
         startPresenceIfWanted()
         ui.reload()
         toast("Switched to ${a.name}")
@@ -279,7 +273,6 @@ class MainActivity : ComponentActivity() {
             switchTo(next)
         } else {
             PresenceService.halt(this)
-            GatewayClient.disconnect()
             go(Intent(this, LoginActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
             finish()
         }

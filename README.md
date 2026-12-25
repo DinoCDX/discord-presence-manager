@@ -44,7 +44,7 @@ Download the APK from the [latest release](https://github.com/DinoCDX/discord-pr
 2. Allow the permissions you're happy with. Every permission can be skipped.
 3. On the Presence tab, switch on Share my presence.
 4. On the Apps tab, choose which apps are allowed to show up.
-5. Optional: for album art, turn on Send pictures under Settings, then Pictures. For your own pictures, see the [Features page](https://dinocdx.github.io/discord-presence-manager/features.html#pictures).
+5. Optional: for album art, turn on Send pictures under Settings, then Pictures. For your own pictures, see the [Features section](https://dinocdx.github.io/discord-presence-manager/#features).
 
 The [docs](https://dinocdx.github.io/discord-presence-manager/) go into more detail.
 

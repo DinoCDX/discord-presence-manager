@@ -34,12 +34,13 @@ class Info(
     val largeText: String? = null,
     val smallText: String? = null,
     val paused: Boolean = false,
-    val artist: String? = null
+    val artist: String? = null,
+    val rawTitle: String? = null
 ) {
     val key: String get() = "$name|$details|$state"
 
     fun copyWithButtons(buttons: List<Pair<String, String>>) = Info(
-        type, name, details, state, album, start, end, pkg, artUri, bitmap, source, link, buttons, largeFile, smallFile, largeText, smallText, paused, artist
+        type, name, details, state, album, start, end, pkg, artUri, bitmap, source, link, buttons, largeFile, smallFile, largeText, smallText, paused, artist, rawTitle
     )
 }
 
@@ -135,33 +136,46 @@ object Dynamic {
     private fun buttonsFor(c: Context, i: Info): List<Pair<String, String>> {
         val list = ArrayList<Pair<String, String>>()
         if ((i.source == Sources.MUSIC || i.source == Sources.VIDEO) && Store.get(c, "btn_video", "1") == "1") {
-            val url = i.link?.takeIf { it.startsWith("http") } ?: run {
-                val q = listOfNotNull(i.state, i.details).joinToString(" ").trim()
-                if (q.isEmpty()) null else "https://www.youtube.com/results?search_query=" + java.net.URLEncoder.encode(q, "UTF-8")
-            }
-            if (url != null) list.add("Watch on YouTube" to url)
+            Templates.mediaButtonFor(
+                pkg = i.pkg,
+                appLabel = i.name,
+                isVideo = i.source == Sources.VIDEO,
+                directLink = i.link,
+                title = i.rawTitle ?: i.details,
+                artist = i.artist,
+                allowFallbackSearch = Store.get(c, "btn_fallback", "1") == "1"
+            )?.let { list.add(it) }
         }
         if (Store.get(c, "btn_repo", "1") == "1") list.add("Get DPM" to Updater.REPO_URL)
-        return list.take(2)
+        return list.take(DiscordPayload.MAX_BUTTONS)
     }
 
     fun toJson(c: Context, i: Info): JSONObject {
         val app = Art.appId(c)
-        val o = JSONObject().put("name", i.name).put("type", i.type)
-        if (Art.validId(app)) o.put("application_id", app)
-        i.details?.let { o.put("details", it) }
-        i.state?.let { o.put("state", it) }
-        if (i.start != null || i.end != null) {
-            val ts = JSONObject()
-            i.start?.let { ts.put("start", it) }
-            i.end?.let { ts.put("end", it) }
-            o.put("timestamps", ts)
+        val resolved = if (Store.get(c, "show_art", "0") == "1") {
+            if (i.pkg != null) Art.resolve(c, i) else Art.resolveStatic(c, i)
+        } else {
+            null
         }
-        if (i.buttons.isNotEmpty()) {
-            o.put("buttons", JSONArray(i.buttons.map { JSONObject().put("label", it.first).put("url", it.second) }))
+        val smallPair = when {
+            resolved == null -> null
+            i.pkg != null -> stateIcon(c, i)
+            else -> resolved.small?.let { it to (i.smallText ?: i.name) }
         }
-        if (Store.get(c, "show_art", "0") == "1") addAssets(c, o, i)
-        return o
+        return DiscordPayload.buildActivityJson(
+            name = i.name,
+            type = i.type,
+            applicationId = app.takeIf { Art.validId(it) },
+            details = i.details,
+            state = i.state,
+            startMs = i.start,
+            endMs = i.end,
+            largeImage = resolved?.big,
+            largeText = if (resolved != null) (i.largeText ?: i.album ?: i.details) else null,
+            smallImage = smallPair?.first,
+            smallText = smallPair?.second,
+            buttons = i.buttons
+        )
     }
 
     private fun stateIcon(c: Context, i: Info): Pair<String, String>? {
@@ -170,18 +184,6 @@ object Dynamic {
         if (!Art.validId(app)) return null
         val mp = Art.externalCached(c, app, PAUSE_URL) ?: return null
         return mp to "Paused"
-    }
-
-    private fun addAssets(c: Context, o: JSONObject, i: Info) {
-        val r = (if (i.pkg != null) Art.resolve(c, i) else Art.resolveStatic(c, i)) ?: return
-        val assets = JSONObject().put("large_image", r.big)
-        (i.largeText ?: i.album ?: i.details)?.let { assets.put("large_text", it) }
-        if (i.pkg != null) {
-            stateIcon(c, i)?.let { assets.put("small_image", it.first).put("small_text", it.second) }
-        } else {
-            r.small?.let { assets.put("small_image", it).put("small_text", i.smallText ?: i.name) }
-        }
-        o.put("assets", assets)
     }
 
     private fun appLabel(c: Context, pkg: String): String =
@@ -316,12 +318,20 @@ object Dynamic {
                 s
             }
 
+            val appName = appLabel(c, pkg)
+            val custom = Customs.all(c)[pkg]
+            val shownName = custom?.name?.let { Templates.render(it, title, artist, album, appName) }
+                ?.ifEmpty { appName } ?: appName
+            val shownDetails = custom?.details?.let { Templates.render(it, title, artist, album, appName) }
+                ?.ifEmpty { null } ?: title
+            val baseState = custom?.state?.let { Templates.render(it, title, artist, album, appName) }
+                ?.ifEmpty { null } ?: artist
             val shownState = if (isPaused) {
                 val frozenText = clock(if (dur > 0) rawPos.coerceIn(0L, dur) else rawPos) +
                     (if (dur > 0) " / " + clock(dur) else "") + " \u00B7 paused"
-                listOfNotNull(artist, frozenText).joinToString(" \u00B7 ")
+                listOfNotNull(baseState, frozenText).joinToString(" \u00B7 ")
             } else {
-                artist
+                baseState
             }
 
             val uri = listOf(
@@ -335,9 +345,9 @@ object Dynamic {
             val art = bmp ?: lastArt[video]?.takeIf { it.first == key }?.second
             if (bmp != null) lastArt[video] = key to bmp
             val media = Info(
-                type = if (Apps.isWatching(pkg, category(c, pkg))) 3 else 2,
-                name = appLabel(c, pkg),
-                details = title,
+                type = custom?.type ?: if (Apps.isWatching(pkg, category(c, pkg))) 3 else 2,
+                name = shownName,
+                details = shownDetails,
                 state = shownState,
                 album = album,
                 start = start,
@@ -348,7 +358,8 @@ object Dynamic {
                 source = if (video) Sources.VIDEO else Sources.MUSIC,
                 link = md.getString(MediaMetadata.METADATA_KEY_MEDIA_URI),
                 paused = isPaused,
-                artist = artist
+                artist = artist,
+                rawTitle = title
             )
             if (key != loggedKey) {
                 loggedKey = key

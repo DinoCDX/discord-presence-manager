@@ -31,7 +31,7 @@ class OAuthCallbackActivity : ComponentActivity() {
             if (result.error != null) {
                 fail(result.error)
             } else {
-                Store.token(this@OAuthCallbackActivity)?.let { GatewayClient.connect(it) }
+                Procs.reconnect(this@OAuthCallbackActivity)
                 this@OAuthCallbackActivity.startPresenceIfWanted()
                 toast("Logged in as ${result.accountName}")
                 go(

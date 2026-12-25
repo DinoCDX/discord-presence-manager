@@ -45,9 +45,25 @@ class PresenceService : Service() {
     private var notifKey = ""
     private var fgStarted = false
 
+    private var lastTickErr = ""
+    private var lastTickErrAt = 0L
+
     private val controlReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            if (i.action == Procs.ACTION_SETTINGS) Store.reload()
+            if (i.action == Procs.ACTION_SETTINGS || i.action == Procs.ACTION_RECONNECT) {
+                Store.reload()
+                GatewayClient.defaultAppId = Art.appId(this@PresenceService)
+            }
+            if (i.action == Procs.ACTION_RECONNECT) {
+                val t = Store.token(this@PresenceService)
+                if (t != null) {
+                    GatewayClient.reconnectNow(t)
+                } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return
+                }
+            }
             kick()
         }
     }
@@ -87,7 +103,10 @@ class PresenceService : Service() {
     }
 
     private val netCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = kick()
+        override fun onAvailable(network: Network) {
+            if (Logic.gate(this@PresenceService) == null) GatewayClient.onNetworkAvailable()
+            kick()
+        }
         override fun onLost(network: Network) = kick()
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) = kick()
     }
@@ -97,6 +116,7 @@ class PresenceService : Service() {
         const val ACTION_STOP = "stop"
         const val ACTION_PAUSE = "pause"
         const val ACTION_RESUME = "resume"
+        const val ACTION_NEXT_PRESET = "next_preset"
 
         private val kicks = Channel<Unit>(Channel.CONFLATED)
 
@@ -127,6 +147,7 @@ class PresenceService : Service() {
             IntentFilter().apply {
                 addAction(Procs.ACTION_KICK)
                 addAction(Procs.ACTION_SETTINGS)
+                addAction(Procs.ACTION_RECONNECT)
             },
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
@@ -174,6 +195,11 @@ class PresenceService : Service() {
                 Presence.setPaused(this, false)
                 Bus.bump()
             }
+            ACTION_NEXT_PRESET -> {
+                Presets.cycle(this, +1)
+                Bus.bump()
+                Toggle.refresh(this)
+            }
         }
         val token = Store.token(this)
         if (token == null) {
@@ -197,6 +223,13 @@ class PresenceService : Service() {
                     try {
                         tick()
                     } catch (e: Exception) {
+                        val msg = "${e.javaClass.simpleName}: ${e.message}"
+                        val now = System.currentTimeMillis()
+                        if (msg != lastTickErr || now - lastTickErrAt > 30_000L) {
+                            lastTickErr = msg
+                            lastTickErrAt = now
+                            Logs.add("tick error: $msg")
+                        }
                     }
                     Bench.tick((System.nanoTime() - t0) / 1_000_000.0)
                     val interactive = getSystemService(PowerManager::class.java)?.isInteractive != false
@@ -218,6 +251,8 @@ class PresenceService : Service() {
     }
 
     private fun tick() {
+        val appId = Art.appId(this)
+        if (appId != GatewayClient.defaultAppId) GatewayClient.defaultAppId = appId
         if (Store.get(this, "only_online", "0") == "1") UserStatus.refresh(this)
         val gate = Logic.gate(this)
         Live.heartbeat()
@@ -230,7 +265,10 @@ class PresenceService : Service() {
             last = s
             GatewayClient.setPresence(arr)
         }
-        val key = "$gate|${info?.type}|${info?.name}|${info?.details}|${info?.state}|${info?.pkg}|${info?.bitmap != null}|${Art.coverReady(info)}"
+        val mode = Presence.mode(this)
+        val activePresetId = Presets.activeId(this)
+        val presetCount = Presets.all(this).size
+        val key = "$gate|$mode|$activePresetId|$presetCount|${info?.type}|${info?.name}|${info?.details}|${info?.state}|${info?.pkg}|${info?.bitmap != null}|${Art.coverReady(info)}"
         if (key != notifKey) {
             notifKey = key
             Toggle.refresh(this)
@@ -283,6 +321,12 @@ class PresenceService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val staticMode = Presence.mode(this) == "static"
+        val presets = if (staticMode) Presets.all(this) else emptyList()
+        val activeLabel = if (staticMode) {
+            val id = Presets.activeId(this)
+            presets.firstOrNull { it.id == id }?.label?.takeIf { it.isNotBlank() }
+        } else null
         val b = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_presence)
             .setContentTitle(title)
@@ -297,7 +341,11 @@ class PresenceService : Service() {
                 if (paused) "Resume" else "Pause",
                 pending(if (paused) ACTION_RESUME else ACTION_PAUSE, 1)
             )
-            .addAction(0, "Stop", pending(ACTION_STOP, 2))
+        if (activeLabel != null) b.setSubText(activeLabel)
+        if (staticMode && presets.isNotEmpty()) {
+            b.addAction(0, "Next preset", pending(ACTION_NEXT_PRESET, 3))
+        }
+        b.addAction(0, "Stop", pending(ACTION_STOP, 2))
         val big = shown?.let { s ->
             Art.coverBitmapCached(s)?.let { AppIcons.square(it, 256) } ?: s.pkg?.let { AppIcons.get(this, it, 256) }
         }

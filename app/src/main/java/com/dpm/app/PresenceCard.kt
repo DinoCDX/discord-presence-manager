@@ -158,13 +158,16 @@ private fun ArtBox(info: Info) {
         if (value == null) value = withContext(Dispatchers.IO) { AppIcons.get(ctx, pkg, 192) }
     }
     val httpsCover = info.artUri?.startsWith("https://") == true
-    val lookedUp by produceState<String?>(null, info.details, info.state, httpsCover) {
+    val rawTitle = info.rawTitle ?: info.details.orEmpty()
+    val rawArtist = info.artist.orEmpty()
+    val lookedUp by produceState<String?>(null, rawTitle, rawArtist, httpsCover) {
         value = if (httpsCover) null else withContext(Dispatchers.IO) {
-            Art.coverLookup(info.details.orEmpty(), info.state.orEmpty())
+            Art.coverLookup(rawTitle, rawArtist)
         }
     }
+    val remoteCover = rememberPicture(if (httpsCover && info.bitmap == null) info.artUri.orEmpty() else "")
     val fallbackPic = rememberPicture(lookedUp.orEmpty())
-    val cover = if (httpsCover) info.bitmap else fallbackPic
+    val cover = if (httpsCover) (info.bitmap ?: remoteCover) else fallbackPic
     val big = cover ?: icon
     Box(Modifier.size(80.dp)) {
         if (big != null) {
