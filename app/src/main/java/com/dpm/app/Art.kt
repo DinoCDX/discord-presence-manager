@@ -6,9 +6,10 @@ import android.util.LruCache
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.Executors
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 
 object Art {
     class Resolved(val big: String, val small: String?)
@@ -26,10 +27,16 @@ object Art {
     private const val EXT_KEY = "external_paths"
     private const val EXT_MAX = 400
     private const val EXT_TTL_MS = 7L * 24 * 60 * 60 * 1000
+    private const val EXT_BACKOFF_BASE_MS = 30_000L
+    private const val EXT_BACKOFF_MAX_MS = 30L * 60 * 1000
+    private class ExtFailure(val attempts: Int, val nextRetryAt: Long)
+    private val extFailures = ConcurrentHashMap<String, ExtFailure>()
     @Volatile
     private var extLoaded = false
     @Volatile
     private var extBlockedUntil = 0L
+    @Volatile
+    private var extRejectedTokenDigest: String? = null
     private val idPattern = Regex("\\d{17,20}")
 
     fun validId(s: String): Boolean = idPattern.matches(s)
@@ -103,6 +110,18 @@ object Art {
 
     fun reset() {
         cache.clear()
+        extFailures.clear()
+        extRejectedTokenDigest = null
+    }
+
+    private fun sha256(s: String): String =
+        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun recordExtFailure(key: String, now: Long) {
+        val attempts = ((extFailures[key]?.attempts ?: 0) + 1).coerceAtMost(10)
+        val delay = (EXT_BACKOFF_BASE_MS * (1L shl (attempts - 1))).coerceAtMost(EXT_BACKOFF_MAX_MS)
+        extFailures[key] = ExtFailure(attempts, now + delay)
     }
 
     private fun sig(b: Bitmap?): String {
@@ -145,45 +164,87 @@ object Art {
         Shared.put(c, EXT_KEY, o.toString())
     }
 
-    fun external(c: Context, app: String, input: String): String? {
-        val url = normalizeImageUrl(input)
-        val key = "$app|$url"
+    fun externalBatch(c: Context, app: String, inputs: List<String>): Map<String, String> {
+        val urls = inputs.map { normalizeImageUrl(it) }.filter { it.isNotBlank() }.distinct()
+        if (urls.isEmpty()) return emptyMap()
+        val now = System.currentTimeMillis()
+        val result = LinkedHashMap<String, String>()
+        val toFetch = ArrayList<String>()
         synchronized(extLock) {
             if (!extLoaded) {
                 loadExternal(c)
                 extLoaded = true
             }
-            externalPaths[key]?.let { return it.substringAfter('|') }
+            for (url in urls) {
+                val key = "$app|$url"
+                val cached = externalPaths[key]
+                if (cached != null) {
+                    result[url] = cached.substringAfter('|')
+                } else if (now >= extBlockedUntil) {
+                    val fail = extFailures[key]
+                    if (fail == null || now >= fail.nextRetryAt) {
+                        toFetch.add(url)
+                    }
+                }
+            }
         }
-        if (System.currentTimeMillis() < extBlockedUntil) return null
-        val token = Store.token(c) ?: return null
+        if (toFetch.isEmpty()) return result
+        val token = Store.token(c) ?: return result
+        val digest = sha256(token)
+        if (digest == extRejectedTokenDigest) return result
         val r = Api.call(
             "POST",
             "/applications/$app/external-assets",
             token,
-            JSONObject().put("urls", JSONArray().put(url))
+            JSONObject().put("urls", JSONArray(toFetch))
         )
         if (r.code == 429) {
-            val waitMs = (r.obj().optDouble("retry_after", 60.0) * 1000).toLong() + 1000L
+            val waitMs = DiscordPayload.parseRetryAfterMs(r.retryAfter, r.body)
             extBlockedUntil = System.currentTimeMillis() + waitMs
             Logs.add("external-assets rate limited, pausing for ${waitMs / 1000}s")
-            return null
+            return result
+        }
+        if (r.code == 401 || r.code == 403) {
+            extRejectedTokenDigest = digest
+            Logs.add("external-assets ${r.code}: pausing until token changes")
+            return result
         }
         if (r.code !in 200..299) {
             Logs.add("external-assets ${r.code} ${r.body.take(300)}")
-            return null
+            val failAt = System.currentTimeMillis()
+            toFetch.forEach { recordExtFailure("$app|$it", failAt) }
+            return result
         }
-        val path = try {
-            JSONArray(r.body).getJSONObject(0).getString("external_asset_path")
+        val fetchedAt = System.currentTimeMillis()
+        val resolvedUrls = HashSet<String>()
+        try {
+            val arr = JSONArray(r.body)
+            synchronized(extLock) {
+                for (idx in 0 until minOf(arr.length(), toFetch.size)) {
+                    val item = arr.optJSONObject(idx) ?: continue
+                    val path = if (item.isNull("external_asset_path")) "" else item.optString("external_asset_path")
+                    val url = if (item.has("url") && !item.isNull("url")) normalizeImageUrl(item.optString("url")) else toFetch[idx]
+                    if (path.isNotBlank()) {
+                        val mp = "mp:$path"
+                        val key = "$app|$url"
+                        externalPaths[key] = "$fetchedAt|$mp"
+                        extFailures.remove(key)
+                        result[url] = mp
+                        resolvedUrls.add(url)
+                    }
+                }
+                if (resolvedUrls.isNotEmpty()) saveExternal(c)
+            }
         } catch (e: Exception) {
-            return null
+            Logs.add("external-assets parse failed: ${e.message}")
         }
-        val mp = "mp:$path"
-        synchronized(extLock) {
-            externalPaths[key] = "${System.currentTimeMillis()}|$mp"
-            saveExternal(c)
-        }
-        return mp
+        toFetch.filterNot { it in resolvedUrls }.forEach { recordExtFailure("$app|$it", fetchedAt) }
+        return result
+    }
+
+    fun external(c: Context, app: String, input: String): String? {
+        val url = normalizeImageUrl(input)
+        return externalBatch(c, app, listOf(url))[url]
     }
 
     private val pending = ConcurrentHashMap.newKeySet<String>()
@@ -220,14 +281,13 @@ object Art {
 
     fun coverUrl(i: Info): String? =
         i.artUri?.takeIf { it.startsWith("https://") }
-            ?: coverLookup(i.details.orEmpty(), i.artist.orEmpty())
+            ?: coverLookup(i.rawTitle ?: i.details.orEmpty(), i.artist.orEmpty())
 
     private val bitmapFailedAt = ConcurrentHashMap<String, Long>()
-    private val extFailedAt = ConcurrentHashMap<String, Long>()
 
     fun coverUrlCached(i: Info): String? {
         i.artUri?.takeIf { it.startsWith("https://") }?.let { return it }
-        val t = i.details.orEmpty().trim()
+        val t = (i.rawTitle ?: i.details.orEmpty()).trim()
         val a = i.artist.orEmpty().trim()
         if (t.isEmpty() || a.isEmpty()) return null
         val key = "$t|$a"
@@ -280,16 +340,13 @@ object Art {
             }
             externalPaths[key]?.let { return it.substringAfter('|') }
         }
-        val failed = extFailedAt[key]
-        if ((failed == null || System.currentTimeMillis() - failed > RETRY_MS) && pending.add("ext|$key")) {
+        val now = System.currentTimeMillis()
+        val fail = extFailures[key]
+        if ((fail == null || now >= fail.nextRetryAt) && now >= extBlockedUntil && pending.add("ext|$key")) {
             val ctx = c.applicationContext
             worker.execute {
                 try {
-                    if (external(ctx, app, input) != null) {
-                        PresenceService.kick()
-                    } else {
-                        extFailedAt[key] = System.currentTimeMillis()
-                    }
+                    if (external(ctx, app, input) != null) PresenceService.kick()
                 } finally {
                     pending.remove("ext|$key")
                 }
@@ -307,11 +364,19 @@ object Art {
     }
 
     private fun mediaImages(c: Context, app: String, pkg: String, i: Info): Resolved? {
-        val icon = IconLookup.url(c, pkg)?.let { external(c, app, it) }
-        val cover = i.artUri?.takeIf { it.startsWith("https://") }?.let { external(c, app, it) }
-            ?: coverLookup(i.details.orEmpty(), i.artist.orEmpty())?.let { external(c, app, it) }
+        val iconUrl = IconLookup.url(c, pkg)?.let(::normalizeImageUrl)
+        val artUrl = i.artUri?.takeIf { it.startsWith("https://") }?.let(::normalizeImageUrl)
+        val fallbackCoverUrl = if (artUrl == null) {
+            coverLookup(i.rawTitle ?: i.details.orEmpty(), i.artist.orEmpty())?.let(::normalizeImageUrl)
+        } else null
+        val coverUrl = artUrl ?: fallbackCoverUrl
+        val defaultUrl = normalizeImageUrl(DEFAULT_IMAGE_URL)
+
+        val resolved = externalBatch(c, app, listOfNotNull(coverUrl, iconUrl, defaultUrl))
+        val icon = iconUrl?.let { resolved[it] }
+        val cover = coverUrl?.let { resolved[it] }
         if (cover != null) return Resolved(cover, icon)
-        val big = icon ?: external(c, app, DEFAULT_IMAGE_URL) ?: return null
+        val big = icon ?: resolved[defaultUrl] ?: return null
         return Resolved(big, null)
     }
 
@@ -328,8 +393,12 @@ object Art {
             val ctx = c.applicationContext
             worker.execute {
                 try {
-                    val big = fromLink(ctx, app, largeName) ?: external(ctx, app, DEFAULT_IMAGE_URL)
-                    val small = fromLink(ctx, app, smallName)
+                    val largeUrl = largeName.takeIf { it.startsWith("https://") }?.let(::normalizeImageUrl)
+                    val smallUrl = smallName.takeIf { it.startsWith("https://") }?.let(::normalizeImageUrl)
+                    val defaultUrl = normalizeImageUrl(DEFAULT_IMAGE_URL)
+                    val resolved = externalBatch(ctx, app, listOfNotNull(largeUrl, smallUrl, defaultUrl))
+                    val big = largeUrl?.let { resolved[it] } ?: resolved[defaultUrl]
+                    val small = smallUrl?.let { resolved[it] }
                     val r = big?.let { Resolved(it, small) }
                     cache[k] = Entry(r, System.currentTimeMillis())
                     PresenceService.kick()
@@ -342,9 +411,6 @@ object Art {
         }
         return hit?.r
     }
-
-    private fun fromLink(c: Context, app: String, name: String): String? =
-        if (name.startsWith("https://")) external(c, app, name) else null
 }
 
 private val blobPage = Regex("^https://github\\.com/([^/]+)/([^/]+)/blob/(.+)$")

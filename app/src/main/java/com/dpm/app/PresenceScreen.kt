@@ -91,7 +91,10 @@ fun PresenceScreen(ui: UiState, openApps: () -> Unit, scroll: ScrollState = reme
 
     val conn by Live.connection.collectAsState()
     var fresh by remember { mutableStateOf<Live.Snapshot?>(null) }
-    LaunchedEffect(ui.running, ui.paused, ui.mode, ui.schedOn, ui.onlyOnline, ui.fallbackStatic, ui.netRule, ui.permTick) {
+    LaunchedEffect(
+        ui.running, ui.paused, ui.mode, ui.schedOn, ui.onlyOnline, ui.fallbackStatic, ui.netRule, ui.permTick,
+        ui.btnVideo, ui.btnFallback, ui.btnRepo, ui.customs, ui.activePresetId
+    ) {
         Live.tick.collect {
             val next = withContext(Dispatchers.IO) { Live.compute(ctx) }
             if (next.signature() != fresh?.signature()) fresh = next

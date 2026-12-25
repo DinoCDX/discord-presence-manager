@@ -10,7 +10,16 @@ import java.util.concurrent.TimeUnit
 
 object Api {
     const val BASE = "https://discord.com/api/v10"
-    const val UA = "Discord-Android/260000;RNA"
+    const val PROJECT_URL = "https://github.com/DinoCDX/discord-presence-manager"
+
+    @Volatile
+    var UA: String = "DiscordBot ($PROJECT_URL, 1.5.0)"
+        private set
+
+    fun setVersion(version: String) {
+        val v = version.trim().ifEmpty { "1.5.0" }
+        UA = "DiscordBot ($PROJECT_URL, $v)"
+    }
 
     val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -18,7 +27,7 @@ object Api {
         .build()
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
-    class Resp(val code: Int, val body: String) {
+    class Resp(val code: Int, val body: String, val retryAfter: String? = null) {
         fun obj(): JSONObject = try { JSONObject(body) } catch (e: Exception) { JSONObject() }
     }
 
@@ -42,7 +51,7 @@ object Api {
 
     private fun exec(req: Request): Resp =
         try {
-            http.newCall(req).execute().use { Resp(it.code, it.body?.string() ?: "") }
+            http.newCall(req).execute().use { Resp(it.code, it.body?.string() ?: "", it.header("Retry-After")) }
         } catch (e: IOException) {
             Resp(-1, e.message ?: "network error")
         }

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -70,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -456,6 +458,7 @@ private fun AppSheet(a: AppEntry, ui: UiState) {
     var name by remember { mutableStateOf(existing?.name.orEmpty()) }
     var details by remember { mutableStateOf(existing?.details.orEmpty()) }
     var state by remember { mutableStateOf(existing?.state.orEmpty()) }
+    var lastTarget by remember { mutableIntStateOf(0) } // 0 = Details, 1 = State
 
     val born = remember { System.currentTimeMillis() }
     var now by remember { mutableLongStateOf(born) }
@@ -491,16 +494,28 @@ private fun AppSheet(a: AppEntry, ui: UiState) {
         else -> ruleShown(a, ui)
     }
     val effType = custom?.type ?: Apps.typeFor(a.pkg, a.category)
-    val sample = custom == null && (effType == 2 || effType == 3)
+    val isMedia = effType == 2 || effType == 3
+    val sample = custom == null && isMedia
+    val sampleTitle = if (effType == 2) "Song title" else "Video title"
+    val sampleArtist = "Artist"
+    val sampleAlbum = "Album"
     val sampleStart = born - 72_000L
     val info = if (willShow) {
+        val pvName = custom?.name?.let {
+            if (isMedia) Templates.render(it, sampleTitle, sampleArtist, sampleAlbum, a.label).ifEmpty { null } else it
+        } ?: a.label
+        val pvDetails = custom?.details?.let {
+            if (isMedia) Templates.render(it, sampleTitle, sampleArtist, sampleAlbum, a.label).ifEmpty { null } else it
+        } ?: if (custom == null) (Apps.def(a.pkg)?.details ?: if (sample) sampleTitle else null) else null
+        val pvState = custom?.state?.let {
+            if (isMedia) Templates.render(it, sampleTitle, sampleArtist, sampleAlbum, a.label).ifEmpty { null } else it
+        } ?: if (sample && effType == 2) sampleArtist else null
         Info(
             type = effType,
-            name = custom?.name ?: a.label,
-            details = custom?.details ?: Apps.def(a.pkg)?.details
-                ?: if (sample) (if (effType == 2) "Song title" else "Video title") else null,
-            state = custom?.state ?: if (sample && effType == 2) "Artist" else null,
-            album = if (sample && effType == 2) "Album" else null,
+            name = pvName,
+            details = pvDetails,
+            state = pvState,
+            album = if (sample && effType == 2) sampleAlbum else null,
             start = if (sample) sampleStart else born,
             end = if (sample) sampleStart + 215_000L else null,
             pkg = a.pkg
@@ -535,9 +550,10 @@ private fun AppSheet(a: AppEntry, ui: UiState) {
                 imagesOn = ui.images,
                 hasAppId = ui.appId.isNotBlank()
             )
-            if (sample && willShow) {
+            if ((sample || (isMedia && custom != null)) && willShow) {
                 Text(
-                    "While it plays, the real title and artist are used.",
+                    if (sample) "While it plays, the real title and artist are used."
+                    else "Preview uses sample values for placeholders.",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                     modifier = Modifier.padding(top = 8.dp)
@@ -561,7 +577,7 @@ private fun AppSheet(a: AppEntry, ui: UiState) {
         )
 
         Spacer(Modifier.height(16.dp))
-        ToggleRow("Custom text", "Your own name, details and state while this app is on screen", customOn) {
+        ToggleRow("Custom text", "Your own name, details and state (supports placeholders for media apps)", customOn) {
             customOn = it
             if (it && mode == 0) mode = 1
         }
@@ -569,8 +585,49 @@ private fun AppSheet(a: AppEntry, ui: UiState) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 TypeChips(type) { type = it }
                 Field("Name", name, hint = "Leave empty to use ${a.label}") { name = it.take(LIMIT) }
-                Field("Details", details) { details = it.take(LIMIT) }
-                Field("State", state, last = true) { state = it.take(LIMIT) }
+                Field(
+                    "Details",
+                    details,
+                    modifier = Modifier.onFocusChanged { if (it.isFocused) lastTarget = 0 }
+                ) {
+                    lastTarget = 0
+                    details = it.take(LIMIT)
+                }
+                Field(
+                    "State",
+                    state,
+                    modifier = Modifier.onFocusChanged { if (it.isFocused) lastTarget = 1 },
+                    last = true
+                ) {
+                    lastTarget = 1
+                    state = it.take(LIMIT)
+                }
+                if (isMedia) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "Tap to insert into Details/State",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Templates.PLACEHOLDERS.forEach { token ->
+                                AssistChip(
+                                    onClick = {
+                                        val target = if (lastTarget == 0) details else state
+                                        val sep = if (target.isEmpty() || target.last().isWhitespace() || target.last() in "(-[") "" else " "
+                                        val next = (target + sep + token).take(LIMIT)
+                                        if (lastTarget == 0) details = next else state = next
+                                    },
+                                    label = { Text(token) },
+                                    shape = MaterialTheme.shapes.medium
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         Spacer(Modifier.height(24.dp))

@@ -154,7 +154,8 @@ private fun PresenceSettingsCard(ui: UiState) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     SectionCard("Presence") {
-        ToggleRow("YouTube button", "Opens a video link or search", ui.btnVideo) { ui.setBtnVideo(it) }
+        ToggleRow("Media link button", "Smart label per app (Spotify, YouTube, SoundCloud, etc.)", ui.btnVideo) { ui.setBtnVideo(it) }
+        ToggleRow("Fallback search links", "Use a search link when the app doesn't provide a direct link", ui.btnFallback) { ui.setBtnFallback(it) }
         ToggleRow("Get DPM button", "Links to the project page", ui.btnRepo) { ui.setBtnRepo(it) }
         ToggleRow("Start when the phone restarts", "Presence comes back on its own if it was on", ui.bootStart) { ui.setBootStart(it) }
         Text(
@@ -266,10 +267,8 @@ private fun AboutCard(ui: UiState, onReplayIntro: () -> Unit) {
                         }
                     }
                 }
-                if (Updater.latestNotes.isNotEmpty()) {
-                    ExpOutlinedButton(onClick = { showNotes = true }, modifier = Modifier.weight(1f)) {
-                        Text("Changelog")
-                    }
+                ExpOutlinedButton(onClick = { showNotes = true }, modifier = Modifier.weight(1f)) {
+                    Text("Changelog", maxLines = 1)
                 }
             }
         }
@@ -394,17 +393,19 @@ private fun DevLogs() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 10.dp)) {
             ExpTonalButton(
                 onClick = {
-                    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("DPM logs", Logs.text()))
+                    ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("DPM logs", Logs.exportText(ctx)))
                     ctx.toast("Logs copied")
                 },
                 modifier = Modifier.weight(1f)
-            ) { Text("Copy") }
-            ExpOutlinedButton(
-                onClick = {
-                    Logs.clear()
-                },
+            ) { Text("Copy", maxLines = 1) }
+            ExpTonalButton(
+                onClick = { Logs.share(ctx) },
                 modifier = Modifier.weight(1f)
-            ) { Text("Clear") }
+            ) { Text("Share", maxLines = 1) }
+            ExpOutlinedButton(
+                onClick = { Logs.clear() },
+                modifier = Modifier.weight(1f)
+            ) { Text("Clear", maxLines = 1) }
         }
     }
 }

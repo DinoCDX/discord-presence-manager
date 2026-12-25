@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="w_surface">#FF1F1F23</color>
-    <color name="w_container">#FF2A2A2D</color>
-    <color name="w_on_surface">#FFE4E1E6</color>
-    <color name="w_on_variant">#FFC7C5D0</color>
+    <color name="w_surface">#FF1B1B22</color>
+    <color name="w_container">#FF262630</color>
+    <color name="w_surface_high">#FF23232C</color>
+    <color name="w_on_surface">#FFE6E4EE</color>
+    <color name="w_on_variant">#FFC5C3D4</color>
     <color name="w_primary">#FFBEC2FF</color>
     <color name="w_on_primary">#FF14209A</color>
-    <color name="w_chip">#FF434559</color>
-    <color name="w_live">#FF23A55A</color>
+    <color name="w_primary_container">#FF323C9E</color>
+    <color name="w_on_primary_container">#FFE1E3FF</color>
+    <color name="w_chip">#FF343546</color>
+    <color name="w_on_chip">#FFDDE0FF</color>
+    <color name="w_outline">#2AE6E4EE</color>
+    <color name="w_live">#FF5DD88A</color>
+    <color name="w_paused">#FFFFC966</color>
     <color name="w_idle">#FF8F9099</color>
 </resources>
